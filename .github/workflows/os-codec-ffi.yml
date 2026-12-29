@@ -113,15 +113,15 @@ jobs:
       - name: Check that no built-in H264 is left
         env:
           LIBRARY: ${{ matrix.library }}
+          LC_ALL: C # the file is not text
         run: |
-          left=0
-          for text in CWelsH264 OpenH264 libavcodec H264EncoderImpl:: H264DecoderImpl@webrtc; do
-            if grep -a -q -F -- "$text" "$OUT/$LIBRARY"; then
-              echo "::error::$LIBRARY contains $text"
-              left=1
-            fi
-          done
-          exit "$left"
+          # Whole names only: MFH264DecoderImpl is the Media Foundation one.
+          builtin='CWelsH264|OpenH264|libavcodec|(^|[^A-Za-z])H264(Encoder|Decoder)Impl(::|@webrtc)'
+          grep -a -o -E "[A-Za-z]*H264(Encoder|Decoder)Impl@webrtc" "$OUT/$LIBRARY" | sort | uniq -c || true
+          if grep -a -o -E ".{0,20}($builtin).{0,20}" "$OUT/$LIBRARY" | tr -cd '[:print:]\n' | sort -u | grep .; then
+            echo "::error::$LIBRARY still contains a built-in H264 codec"
+            exit 1
+          fi
 
       - name: Collect the files
         env:
