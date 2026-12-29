@@ -18,70 +18,27 @@ on:
     tags:
       - "webrtc-*"
   workflow_dispatch:
+    inputs:
+      target:
+        description: "Which libwebrtc to build"
+        type: choice
+        options:
+          - both
+          - win-x64
+          - mac-arm64
+        default: both
 
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - name: win
-            os: windows-2022
-            cmd: .\build_windows.cmd
-            arch: x64
-
-          - name: win
-            os: windows-2022
-            cmd: .\build_windows.cmd
-            arch: arm64
-
-          - name: mac
-            os: macos-latest
-            cmd: ./build_macos.sh
-            arch: x64
-
-          - name: mac
-            os: macos-latest
-            cmd: ./build_macos.sh
-            arch: arm64
-
-          - name: linux
-            os: ubuntu-latest
-            cmd: ./build_linux.sh
-            arch: x64
-
-          - name: linux
-            os: ubuntu-latest
-            cmd: ./build_linux.sh
-            arch: arm64
-
-          - name: android
-            os: ubuntu-latest
-            cmd: ./build_android.sh
-            arch: arm64
-
-          - name: android
-            os: ubuntu-latest
-            cmd: ./build_android.sh
-            arch: arm
-
-          - name: android
-            os: ubuntu-latest
-            cmd: ./build_android.sh
-            arch: x64
-
-          - name: ios
-            out: ios-device-arm64
-            os: macos-latest
-            cmd: ./build_ios.sh
-            arch: arm64
-
-          - name: ios
-            out: ios-simulator-arm64
-            os: macos-latest
-            cmd: ./build_ios.sh
-            arch: arm64
-            buildargs: --environment simulator
+        # This fork ships only these two. A tag push has no input and builds both.
+        target: >-
+          ${{ fromJSON(
+          inputs.target == 'win-x64' && '[{"name":"win","os":"windows-2022","cmd":".\\build_windows.cmd","arch":"x64"}]'
+          || inputs.target == 'mac-arm64' && '[{"name":"mac","os":"macos-latest","cmd":"./build_macos.sh","arch":"arm64"}]'
+          || '[{"name":"win","os":"windows-2022","cmd":".\\build_windows.cmd","arch":"x64"},{"name":"mac","os":"macos-latest","cmd":"./build_macos.sh","arch":"arm64"}]') }}
         profile:
           - release
     #          - debug
