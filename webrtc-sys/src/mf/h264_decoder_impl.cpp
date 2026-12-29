@@ -157,7 +157,7 @@ bool MFH264DecoderImpl::Configure(const Settings& settings) {
   // Without the D3D manager the inbox MFT decodes in software; that still
   // works, so treat D3D failure (headless boxes, RDP sessions, broken
   // drivers) as a downgrade rather than an error.
-  hr = SetupD3D();
+  hr = livekit_ffi::IsMfSoftwareOnlyByEnv() ? E_ABORT : SetupD3D();
   use_d3d_ = SUCCEEDED(hr);
   if (!use_d3d_) {
     RTC_LOG(LS_WARNING)

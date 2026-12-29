@@ -29,6 +29,7 @@
 #include <cstring>
 #include <mutex>
 #include <type_traits>
+#include <utility>
 
 #include "rtc_base/logging.h"
 
@@ -132,6 +133,53 @@ std::string HResultToString(HRESULT hr) {
   char buf[16];
   std::snprintf(buf, sizeof(buf), "0x%08lX", static_cast<unsigned long>(hr));
   return buf;
+}
+
+namespace {
+
+void AppendEncoders(UINT32 flags,
+                    bool is_hardware,
+                    std::vector<H264EncoderMft>& out) {
+  const MfFunctions* mf = GetMfFunctions();
+  if (!mf) {
+    return;
+  }
+  MFT_REGISTER_TYPE_INFO input_info = {MFMediaType_Video, MFVideoFormat_NV12};
+  MFT_REGISTER_TYPE_INFO output_info = {MFMediaType_Video, MFVideoFormat_H264};
+  IMFActivate** activates = nullptr;
+  UINT32 count = 0;
+  HRESULT hr =
+      mf->mft_enum_ex(MFT_CATEGORY_VIDEO_ENCODER, flags, &input_info,
+                      &output_info, &activates, &count);
+  if (FAILED(hr)) {
+    RTC_LOG(LS_WARNING) << "MFTEnumEx failed: " << HResultToString(hr);
+    return;
+  }
+  for (UINT32 i = 0; i < count; ++i) {
+    H264EncoderMft mft;
+    mft.activate.Attach(activates[i]);
+    mft.is_hardware = is_hardware;
+    out.push_back(std::move(mft));
+  }
+  CoTaskMemFree(activates);
+}
+
+}  // namespace
+
+std::vector<H264EncoderMft> EnumerateH264Encoders() {
+  std::vector<H264EncoderMft> encoders;
+  if (!IsMfSoftwareOnlyByEnv()) {
+    AppendEncoders(MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+                   /*is_hardware=*/true, encoders);
+  }
+  AppendEncoders(MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+                 /*is_hardware=*/false, encoders);
+  return encoders;
+}
+
+bool IsMfSoftwareOnlyByEnv() {
+  const char* val = std::getenv("LK_MF_SOFTWARE_ONLY");
+  return val && val[0] != '\0' && std::strcmp(val, "0") != 0;
 }
 
 bool IsMfDisabledByEnv() {

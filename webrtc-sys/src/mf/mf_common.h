@@ -28,6 +28,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace livekit_ffi {
 
@@ -66,6 +67,22 @@ bool EnsureMFStarted();
 
 // Formats an HRESULT as "0x8007000E" for log output.
 std::string HResultToString(HRESULT hr);
+
+// One registered H264 encoder MFT.
+struct H264EncoderMft {
+  ComPtr<IMFActivate> activate;
+  bool is_hardware = false;
+};
+
+// Lists H264 encoder MFTs in the order they should be tried: the GPU vendor's
+// hardware MFTs first, then the synchronous software MFT that ships with
+// Windows (mfh264enc.dll). There is no non-OS H264 encoder in this build, so
+// the software MFT is the last resort. LK_MF_SOFTWARE_ONLY skips hardware.
+std::vector<H264EncoderMft> EnumerateH264Encoders();
+
+// Returns true when LK_MF_SOFTWARE_ONLY is set to a non-empty value other than
+// "0". Lets a machine with a GPU exercise the OS software codecs.
+bool IsMfSoftwareOnlyByEnv();
 
 // Returns true when LK_DISABLE_MF is set to any non-empty value other than "0".
 bool IsMfDisabledByEnv();

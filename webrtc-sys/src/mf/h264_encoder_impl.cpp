@@ -212,13 +212,7 @@ int32_t MFH264EncoderImpl::InitEncode(const VideoCodec* inst,
     return WEBRTC_VIDEO_CODEC_ERROR;
   }
 
-  int32_t ret = CreateTransform();
-  if (ret != WEBRTC_VIDEO_CODEC_OK) {
-    Release();
-    ReportError();
-    return ret;
-  }
-  ret = ConfigureTransform();
+  int32_t ret = OpenTransform();
   if (ret != WEBRTC_VIDEO_CODEC_OK) {
     Release();
     ReportError();
@@ -239,115 +233,102 @@ int32_t MFH264EncoderImpl::InitEncode(const VideoCodec* inst,
   return WEBRTC_VIDEO_CODEC_OK;
 }
 
-int32_t MFH264EncoderImpl::CreateTransform() {
-  const auto* mf = livekit_ffi::GetMfFunctions();
-  if (!mf) {
-    return WEBRTC_VIDEO_CODEC_ERROR;
-  }
-
-  MFT_REGISTER_TYPE_INFO input_info = {MFMediaType_Video, MFVideoFormat_NV12};
-  MFT_REGISTER_TYPE_INFO output_info = {MFMediaType_Video, MFVideoFormat_H264};
-
-  IMFActivate** activates = nullptr;
-  UINT32 count = 0;
-  HRESULT hr = mf->mft_enum_ex(
-      MFT_CATEGORY_VIDEO_ENCODER,
-      MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, &input_info,
-      &output_info, &activates, &count);
-  if (FAILED(hr) || count == 0) {
-    RTC_LOG(LS_ERROR) << "No hardware H264 encoder MFT found: "
-                      << HResultToString(hr);
-    if (activates) {
-      CoTaskMemFree(activates);
-    }
-    return WEBRTC_VIDEO_CODEC_ERROR;
-  }
-
-  for (UINT32 i = 0; i < count; ++i) {
-    ComPtr<IMFActivate> candidate_activate = activates[i];
-    std::string candidate_name;
-    WCHAR* name = nullptr;
-    UINT32 name_len = 0;
-    if (SUCCEEDED(candidate_activate->GetAllocatedString(
-            MFT_FRIENDLY_NAME_Attribute, &name, &name_len))) {
-      // Log-only string; lossy narrowing is fine.
-      candidate_name.assign(name, name + name_len);
-      CoTaskMemFree(name);
-    }
-
-    ComPtr<IMFTransform> transform;
-    hr = candidate_activate->ActivateObject(IID_PPV_ARGS(&transform));
-    if (FAILED(hr)) {
-      RTC_LOG(LS_WARNING) << "Failed to activate H264 encoder MFT \""
-                          << candidate_name << "\": " << HResultToString(hr);
+int32_t MFH264EncoderImpl::OpenTransform() {
+  // An MFT can activate and still reject the requested configuration (size,
+  // profile, session limit). No encoder outside the OS exists to fall back to,
+  // so walk every registered MFT before giving up.
+  std::vector<livekit_ffi::H264EncoderMft> encoders =
+      livekit_ffi::EnumerateH264Encoders();
+  for (livekit_ffi::H264EncoderMft& mft : encoders) {
+    if (CreateTransform(mft) != WEBRTC_VIDEO_CODEC_OK) {
       continue;
     }
-
-    bool candidate_is_async = false;
-    ComPtr<IMFAttributes> attributes;
-    if (SUCCEEDED(transform->GetAttributes(&attributes)) && attributes) {
-      UINT32 is_async = 0;
-      attributes->GetUINT32(MF_TRANSFORM_ASYNC, &is_async);
-      candidate_is_async = is_async != 0;
-      if (candidate_is_async) {
-        hr = attributes->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE);
-        if (FAILED(hr)) {
-          RTC_LOG(LS_WARNING) << "Failed to unlock async MFT \""
-                              << candidate_name
-                              << "\": " << HResultToString(hr);
-          transform.Reset();
-          candidate_activate->ShutdownObject();
-          continue;
-        }
-      }
+    if (ConfigureTransform() == WEBRTC_VIDEO_CODEC_OK) {
+      return WEBRTC_VIDEO_CODEC_OK;
     }
+    RTC_LOG(LS_WARNING) << "H264 encoder MFT \"" << friendly_name_
+                        << "\" rejected the configuration; trying the next.";
+    Release();
+  }
+  RTC_LOG(LS_ERROR) << "No usable H264 encoder MFT (" << encoders.size()
+                    << " registered).";
+  return WEBRTC_VIDEO_CODEC_ERROR;
+}
 
-    ComPtr<IMFMediaEventGenerator> event_generator;
+int32_t MFH264EncoderImpl::CreateTransform(
+    const livekit_ffi::H264EncoderMft& mft) {
+  ComPtr<IMFActivate> candidate_activate = mft.activate;
+  std::string candidate_name;
+  WCHAR* name = nullptr;
+  UINT32 name_len = 0;
+  if (SUCCEEDED(candidate_activate->GetAllocatedString(
+          MFT_FRIENDLY_NAME_Attribute, &name, &name_len))) {
+    // Log-only string; lossy narrowing is fine.
+    candidate_name.assign(name, name + name_len);
+    CoTaskMemFree(name);
+  }
+
+  ComPtr<IMFTransform> transform;
+  HRESULT hr = candidate_activate->ActivateObject(IID_PPV_ARGS(&transform));
+  if (FAILED(hr)) {
+    RTC_LOG(LS_WARNING) << "Failed to activate H264 encoder MFT \""
+                        << candidate_name << "\": " << HResultToString(hr);
+    return WEBRTC_VIDEO_CODEC_ERROR;
+  }
+
+  bool candidate_is_async = false;
+  ComPtr<IMFAttributes> attributes;
+  if (SUCCEEDED(transform->GetAttributes(&attributes)) && attributes) {
+    UINT32 is_async = 0;
+    attributes->GetUINT32(MF_TRANSFORM_ASYNC, &is_async);
+    candidate_is_async = is_async != 0;
     if (candidate_is_async) {
-      hr = transform.As(&event_generator);
+      hr = attributes->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE);
       if (FAILED(hr)) {
-        RTC_LOG(LS_WARNING) << "Async MFT \"" << candidate_name
-                            << "\" without IMFMediaEventGenerator: "
-                            << HResultToString(hr);
+        RTC_LOG(LS_WARNING) << "Failed to unlock async MFT \""
+                            << candidate_name
+                            << "\": " << HResultToString(hr);
         transform.Reset();
         candidate_activate->ShutdownObject();
-        continue;
+        return WEBRTC_VIDEO_CODEC_ERROR;
       }
     }
+  }
 
-    // ICodecAPI is how rate control is configured; refuse encoders without it
-    // rather than running with driver-default VBR.
-    ComPtr<ICodecAPI> codec_api;
-    hr = transform.As(&codec_api);
+  ComPtr<IMFMediaEventGenerator> event_generator;
+  if (candidate_is_async) {
+    hr = transform.As(&event_generator);
     if (FAILED(hr)) {
-      RTC_LOG(LS_WARNING) << "H264 encoder MFT \"" << candidate_name
-                          << "\" does not expose ICodecAPI: "
+      RTC_LOG(LS_WARNING) << "Async MFT \"" << candidate_name
+                          << "\" without IMFMediaEventGenerator: "
                           << HResultToString(hr);
-      event_generator.Reset();
       transform.Reset();
       candidate_activate->ShutdownObject();
-      continue;
+      return WEBRTC_VIDEO_CODEC_ERROR;
     }
-
-    activate_ = std::move(candidate_activate);
-    transform_ = std::move(transform);
-    event_generator_ = std::move(event_generator);
-    codec_api_ = std::move(codec_api);
-    is_async_ = candidate_is_async;
-    friendly_name_ = std::move(candidate_name);
-    break;
   }
 
-  for (UINT32 i = 0; i < count; ++i) {
-    activates[i]->Release();
-  }
-  CoTaskMemFree(activates);
-
-  if (!transform_) {
-    RTC_LOG(LS_ERROR) << "No usable hardware H264 encoder MFT activated.";
+  // ICodecAPI is how rate control is configured; refuse encoders without it
+  // rather than running with driver-default VBR.
+  ComPtr<ICodecAPI> codec_api;
+  hr = transform.As(&codec_api);
+  if (FAILED(hr)) {
+    RTC_LOG(LS_WARNING) << "H264 encoder MFT \"" << candidate_name
+                        << "\" does not expose ICodecAPI: "
+                        << HResultToString(hr);
+    event_generator.Reset();
+    transform.Reset();
+    candidate_activate->ShutdownObject();
     return WEBRTC_VIDEO_CODEC_ERROR;
   }
 
+  activate_ = std::move(candidate_activate);
+  transform_ = std::move(transform);
+  event_generator_ = std::move(event_generator);
+  codec_api_ = std::move(codec_api);
+  is_async_ = candidate_is_async;
+  friendly_name_ = std::move(candidate_name);
+  is_hardware_ = mft.is_hardware;
   return WEBRTC_VIDEO_CODEC_OK;
 }
 
@@ -508,12 +489,7 @@ int32_t MFH264EncoderImpl::ReinitTransform() {
     return ret;
   }
   encoded_image_callback_ = callback;
-  ret = CreateTransform();
-  if (ret != WEBRTC_VIDEO_CODEC_OK) {
-    Release();
-    return ret;
-  }
-  ret = ConfigureTransform();
+  ret = OpenTransform();
   if (ret != WEBRTC_VIDEO_CODEC_OK) {
     Release();
     return ret;
@@ -1051,7 +1027,7 @@ VideoEncoder::EncoderInfo MFH264EncoderImpl::GetEncoderInfo() const {
                                  : "MediaFoundation H264 Encoder (" +
                                        friendly_name_ + ")";
   info.scaling_settings = VideoEncoder::ScalingSettings::kOff;
-  info.is_hardware_accelerated = true;
+  info.is_hardware_accelerated = is_hardware_;
   info.supports_simulcast = false;
   info.requested_resolution_alignment = 2;
   info.apply_alignment_to_all_simulcast_layers = true;

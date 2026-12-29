@@ -38,6 +38,7 @@ namespace {
 struct ProbeTransform {
   ComPtr<IMFActivate> activate;
   ComPtr<IMFTransform> transform;
+  bool is_hardware = false;
 
   explicit operator bool() const { return transform != nullptr; }
 
@@ -49,64 +50,38 @@ struct ProbeTransform {
   }
 };
 
-// Activates the first (best, thanks to MFT_ENUM_FLAG_SORTANDFILTER) hardware
-// H264 encoder MFT, or an empty result when none is present or activation
+// Activates the first usable H264 encoder MFT (hardware, then OS software), or an empty result when none is present or activation
 // fails. The presence of a registration alone is not enough — old or broken
 // drivers register MFTs that fail to activate, mirroring the NVENC
 // open-a-session probe.
-ProbeTransform ActivateFirstHwEncoder() {
+ProbeTransform ActivateFirstEncoder() {
   ProbeTransform result;
   if (!livekit_ffi::EnsureComInitialized() || !livekit_ffi::EnsureMFStarted()) {
     return result;
   }
-  const auto* mf = livekit_ffi::GetMfFunctions();
-  if (!mf) {
-    return result;
-  }
-
-  MFT_REGISTER_TYPE_INFO input_info = {MFMediaType_Video, MFVideoFormat_NV12};
-  MFT_REGISTER_TYPE_INFO output_info = {MFMediaType_Video, MFVideoFormat_H264};
-
-  IMFActivate** activates = nullptr;
-  UINT32 count = 0;
-  HRESULT hr = mf->mft_enum_ex(
-      MFT_CATEGORY_VIDEO_ENCODER,
-      MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, &input_info,
-      &output_info, &activates, &count);
-  if (FAILED(hr) || count == 0) {
-    if (activates) {
-      CoTaskMemFree(activates);
-    }
-    return result;
-  }
-
-  for (UINT32 i = 0; i < count; ++i) {
+  for (livekit_ffi::H264EncoderMft& mft :
+       livekit_ffi::EnumerateH264Encoders()) {
     ComPtr<IMFTransform> transform;
-    hr = activates[i]->ActivateObject(IID_PPV_ARGS(&transform));
+    HRESULT hr = mft.activate->ActivateObject(IID_PPV_ARGS(&transform));
     if (FAILED(hr)) {
-      RTC_LOG(LS_WARNING) << "Hardware H264 encoder MFT failed to activate: "
+      RTC_LOG(LS_WARNING) << "H264 encoder MFT failed to activate: "
                           << HResultToString(hr);
       continue;
     }
     ComPtr<ICodecAPI> codec_api;
     hr = transform.As(&codec_api);
     if (FAILED(hr)) {
-      RTC_LOG(LS_WARNING)
-          << "Hardware H264 encoder MFT does not expose ICodecAPI: "
-          << HResultToString(hr);
+      RTC_LOG(LS_WARNING) << "H264 encoder MFT does not expose ICodecAPI: "
+                          << HResultToString(hr);
       transform.Reset();
-      activates[i]->ShutdownObject();
+      mft.activate->ShutdownObject();
       continue;
     }
-    result.activate = activates[i];
+    result.activate = mft.activate;
     result.transform = std::move(transform);
+    result.is_hardware = mft.is_hardware;
     break;
   }
-
-  for (UINT32 i = 0; i < count; ++i) {
-    activates[i]->Release();
-  }
-  CoTaskMemFree(activates);
   return result;
 }
 
@@ -181,13 +156,14 @@ H264Level ProbeMaxLevel(IMFTransform* transform) {
 std::optional<H264Level> ProbeEncoderLevel() {
   static const std::optional<H264Level> level =
       []() -> std::optional<H264Level> {
-    ProbeTransform probe = ActivateFirstHwEncoder();
+    ProbeTransform probe = ActivateFirstEncoder();
     if (!probe) {
       RTC_LOG(LS_WARNING)
-          << "No usable hardware H264 encoder MFT; MF encoding disabled.";
+          << "No usable OS H264 encoder MFT; H264 encoding disabled.";
       return std::nullopt;
     }
-    RTC_LOG(LS_INFO) << "MediaFoundation hardware H264 encoder is available.";
+    RTC_LOG(LS_INFO) << "MediaFoundation H264 encoder is available ("
+                     << (probe.is_hardware ? "hardware" : "software") << ").";
     return ProbeMaxLevel(probe.transform.Get());
   }();
   return level;
@@ -227,7 +203,7 @@ std::unique_ptr<VideoEncoder> MFVideoEncoderFactory::Create(
   for (const auto& supported_format : supported_formats_) {
     if (format.IsSameCodec(supported_format)) {
       if (format.name == "H264") {
-        RTC_LOG(LS_INFO) << "Using MediaFoundation HW encoder for H264";
+        RTC_LOG(LS_INFO) << "Using MediaFoundation encoder for H264";
         return std::make_unique<MFH264EncoderImpl>(env, format);
       }
     }

@@ -90,7 +90,8 @@ class MFH264EncoderImpl : public VideoEncoder {
     std::optional<webrtc::ColorSpace> color_space;
   };
 
-  int32_t CreateTransform();
+  int32_t OpenTransform();
+  int32_t CreateTransform(const livekit_ffi::H264EncoderMft& mft);
   int32_t ConfigureTransform();
   int32_t ReinitTransform();
   HRESULT NegotiateOutputType();
@@ -119,13 +120,14 @@ class MFH264EncoderImpl : public VideoEncoder {
   void ReportInit();
   void ReportError();
 
-  const webrtc::Environment& env_;
+  const webrtc::Environment env_;
 
   livekit_ffi::ComPtr<IMFActivate> activate_;
   livekit_ffi::ComPtr<IMFTransform> transform_;
   livekit_ffi::ComPtr<ICodecAPI> codec_api_;
   livekit_ffi::ComPtr<IMFMediaEventGenerator> event_generator_;
   bool is_async_ = false;
+  bool is_hardware_ = false;
   DWORD input_stream_id_ = 0;
   DWORD output_stream_id_ = 0;
   int need_input_credits_ = 0;

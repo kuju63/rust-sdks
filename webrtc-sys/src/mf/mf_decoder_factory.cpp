@@ -16,7 +16,6 @@
 
 #include "mf_decoder_factory.h"
 
-#include <d3d11.h>
 #include <wmcodecdsp.h>
 
 #include <memory>
@@ -33,10 +32,10 @@ using livekit_ffi::ComPtr;
 
 namespace {
 
-// The inbox decoder MFT ships with every Windows 10/11, but it only decodes
-// in hardware when a video-capable D3D11 device exists. Without one the MFT
-// would decode in software on the CPU — no better than the built-in decoder —
-// so both are required before this factory registers itself.
+// The inbox decoder MFT (msmpeg2vdec.dll) decodes with DXVA when a
+// video-capable D3D11 device exists and on the CPU otherwise. This build has
+// no other H264 decoder, so it registers in both cases;
+// MFH264DecoderImpl::Configure picks the mode.
 bool ProbeDecodeSupport() {
   if (!livekit_ffi::EnsureComInitialized() || !livekit_ffi::EnsureMFStarted()) {
     return false;
@@ -52,16 +51,6 @@ bool ProbeDecodeSupport() {
     return false;
   }
 
-  ComPtr<ID3D11Device> device;
-  hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                         D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0,
-                         D3D11_SDK_VERSION, &device, nullptr, nullptr);
-  if (FAILED(hr)) {
-    RTC_LOG(LS_WARNING)
-        << "No video-capable D3D11 device; MF hardware decode unavailable: "
-        << livekit_ffi::HResultToString(hr);
-    return false;
-  }
   return true;
 }
 
@@ -97,7 +86,7 @@ bool MFVideoDecoderFactory::IsSupported() {
     if (!ProbeDecodeSupport()) {
       return false;
     }
-    RTC_LOG(LS_INFO) << "MediaFoundation hardware H264 decoder is available.";
+    RTC_LOG(LS_INFO) << "MediaFoundation H264 decoder is available.";
     return true;
   }();
   return supported;
@@ -109,7 +98,7 @@ std::unique_ptr<VideoDecoder> MFVideoDecoderFactory::Create(
   for (const auto& supported_format : supported_formats_) {
     if (format.IsSameCodec(supported_format)) {
       if (format.name == "H264") {
-        RTC_LOG(LS_INFO) << "Using MediaFoundation HW decoder (DXVA) for H264";
+        RTC_LOG(LS_INFO) << "Using MediaFoundation decoder for H264";
         return std::make_unique<MFH264DecoderImpl>();
       }
     }

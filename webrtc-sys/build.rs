@@ -128,6 +128,12 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", webrtc_lib.to_str().unwrap());
 
     for (key, value) in webrtc_sys_build::webrtc_defines() {
+        if key == "WEBRTC_USE_H264" {
+            println!(
+                "cargo:warning=this libwebrtc contains OpenH264/FFmpeg; point LK_CUSTOM_WEBRTC at \
+                 one built with webrtc-sys/libwebrtc/build_*"
+            );
+        }
         let value = value.as_deref();
         builder.define(key.as_str(), value);
     }
@@ -152,11 +158,11 @@ fn main() {
             println!("cargo:rustc-link-lib=dylib=dwmapi");
             println!("cargo:rustc-link-lib=dylib=shcore");
 
-            // Media Foundation hardware H264 (Intel QuickSync, AMD VCN,
-            // NVIDIA NVENC via the driver-registered MFT). mfplat.dll is
-            // loaded dynamically at runtime so Windows N editions without
-            // the Media Feature Pack still load and fall back to software;
-            // only static GUID libraries are linked here.
+            // Media Foundation H264: the GPU vendor's MFT, or the software
+            // codecs that ship with Windows. mfplat.dll is loaded dynamically
+            // at runtime so Windows N editions without the Media Feature Pack
+            // still load, without H264; only static GUID libraries are linked
+            // here.
             println!("cargo:rustc-link-lib=dylib=mfuuid");
             println!("cargo:rustc-link-lib=dylib=dxguid");
 
