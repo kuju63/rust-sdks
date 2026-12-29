@@ -1,0 +1,144 @@
+# Builds livekit_ffi on the libwebrtc of webrtc-builds.yml, which has no OpenH264
+# and no FFmpeg, and sends H264 through the codecs of the OS.
+name: OS codec FFI
+
+on:
+  workflow_dispatch:
+    inputs:
+      webrtc_run_id:
+        description: "Run of webrtc-builds.yml to take libwebrtc from. Empty: the last one that built the target."
+        type: string
+        default: ""
+  # GitHub offers a manual run only for a workflow it knows. This file is not on
+  # the default branch, so a push that changes it makes it known, and tests it.
+  push:
+    branches: ["feature/remove-ffmpeg-openh164"]
+    paths: [".github/workflows/os-codec-ffi.yml"]
+
+permissions:
+  contents: read
+  actions: read # libwebrtc is an artifact of another run
+
+concurrency:
+  group: os-codec-ffi-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ffi:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            webrtc: win-x64-release
+            library: livekit_ffi.dll
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            webrtc: mac-arm64-release
+            library: liblivekit_ffi.dylib
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      OUT: target/${{ matrix.target }}/release
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          submodules: true
+
+      - name: Find the libwebrtc build
+        id: webrtc
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.webrtc_run_id }}
+          WEBRTC: ${{ matrix.webrtc }}
+        run: |
+          if [ -z "$RUN_ID" ]; then
+            # By artifact, not by run: one target can succeed while the other fails.
+            RUN_ID=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=webrtc-builds-$WEBRTC" --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty')
+          fi
+          if [ -z "$RUN_ID" ]; then
+            echo "::error::webrtc-builds.yml has no artifact for $WEBRTC"
+            exit 1
+          fi
+          echo "$WEBRTC comes from run $RUN_ID" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: webrtc-builds-${{ matrix.webrtc }}
+          path: webrtc-artifact
+          run-id: ${{ steps.webrtc.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Unpack libwebrtc
+        env:
+          WEBRTC: ${{ matrix.webrtc }}
+        run: |
+          python3 -m zipfile -e "webrtc-artifact/webrtc-$WEBRTC.zip" webrtc
+          rm -r webrtc-artifact
+          if grep -q WEBRTC_USE_H264 "webrtc/$WEBRTC/webrtc.ninja"; then
+            echo "::error::this libwebrtc was built with OpenH264 and FFmpeg"
+            exit 1
+          fi
+          root=$(python3 -c 'import pathlib; print(pathlib.Path.cwd().as_posix())')
+          echo "LK_CUSTOM_WEBRTC=$root/webrtc/$WEBRTC" >> "$GITHUB_ENV"
+
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          target: ${{ matrix.target }}
+          cache: false
+          rustflags: ""
+
+      - uses: arduino/setup-protoc@a8b67ba40b37d35169e222f3bb352603327985b6 # v2.1.0
+        with:
+          version: "25.2"
+          repo-token: ${{ github.token }}
+
+      # The same command as ffi-builds.yml, which builds the released library.
+      - name: Build the library
+        run: |
+          FFI_FLAGS=$(python3 .github/scripts/ffi_features.py ffi-desktop)
+          cd livekit-ffi
+          # shellcheck disable=SC2086 # several arguments
+          cargo rustc $FFI_FLAGS --profile release --target ${{ matrix.target }}
+
+      - name: Check that no built-in H264 is left
+        env:
+          LIBRARY: ${{ matrix.library }}
+        run: |
+          left=0
+          for text in CWelsH264 OpenH264 libavcodec H264EncoderImpl:: H264DecoderImpl@webrtc; do
+            if grep -a -q -F -- "$text" "$OUT/$LIBRARY"; then
+              echo "::error::$LIBRARY contains $text"
+              left=1
+            fi
+          done
+          exit "$left"
+
+      - name: Collect the files
+        env:
+          LIBRARY: ${{ matrix.library }}
+        run: |
+          mkdir dist
+          cp "$OUT/$LIBRARY" livekit-ffi/include/livekit_ffi.h dist/
+          # The licenses of this libwebrtc. livekit-ffi/WEBRTC_LICENSE.md
+          # describes the upstream build, with OpenH264 and FFmpeg.
+          { echo "# livekit"; echo '```'; cat LICENSE; echo '```'; cat "$LK_CUSTOM_WEBRTC/LICENSE.md"; } > dist/LICENSE.md
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: os-codec-ffi-${{ matrix.target }}
+          path: dist
+
+      # The runners have no GPU, so on Windows this covers the software codecs
+      # of Media Foundation only.
+      - name: Send and receive H264
+        run: cargo test --release -p libwebrtc --target ${{ matrix.target }} --test os_h264 -- --nocapture --test-threads=1
