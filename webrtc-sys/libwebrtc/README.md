@@ -1,4 +1,6 @@
-This directory can contain a checkout of WebRTC from https://github.com/webrtc-sdk/webrtc. 
+This directory can contain a checkout of WebRTC from https://github.com/kuju63/libwebrtc,
+a fork without OpenH264 and FFmpeg. H.264 comes from the OS: VideoToolbox on Apple platforms, MediaCodec on Android,
+Media Foundation on Windows. Linux has it only through NVENC/NVDEC, VAAPI or Jetson.
 The build scripts here will install dependencies, checkout the version that LiveKit
 currently uses, apply some patches to it, and build it. The currently used version is pinned in 
 `.gclient`. For example, the build command to do a Linux debug build on x64 is:
